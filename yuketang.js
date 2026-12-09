@@ -2444,12 +2444,30 @@ ${ocrText}
           resolveEnded(true);
         };
         media.addEventListener('ended', onEnded);
+        // 尾部停滞检测：流媒体最后几秒偶尔不再前进，卡住不结束会拖死整门课
+        let lastTickTime = -1;
+        let lastTickChangeAt = Date.now();
         const done = await Promise.race([
           endedPromise,
           Utils.poll(() => {
             if (playbackState.completed) return true;
             const currentMedia = AiWorkspace.getMedia();
             if (currentMedia) media = currentMedia;
+            if (!media) return false;
+            const tickTime = Number(media.currentTime || 0);
+            const tickDuration = Number(media.duration || 0);
+            if (Math.abs(tickTime - lastTickTime) > 0.5) {
+              lastTickTime = tickTime;
+              lastTickChangeAt = Date.now();
+            } else if (
+              tickDuration > 1
+              && tickTime > tickDuration - 90
+              && Date.now() - lastTickChangeAt > 45000
+            ) {
+              this.panel.log('视频尾部停滞，按完成处理，继续下一节');
+              playbackState.completed = true;
+              return true;
+            }
             if (AiWorkspace.isPlayerDone(media, { startTime, minPlayedDelta: 3 })) {
               playbackState.completed = true;
               return true;
