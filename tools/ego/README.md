@@ -52,3 +52,4 @@ while true; do ego-browser nodejs < tools/ego/course-runner.mjs 2>&1 | tee -a /t
 - 视频必须真实播到结尾，总时长下限 = 视频总时长 ÷ 倍速，无法「跳着刷」；
 - 雨课堂改版可能改 DOM，脚本里的选择器（`.nav-item-leaf-box`、`#btn-start` 等）需要跟着改；
 - 本工具只负责「驱动 + 监控」，登录态、验证码、风控提示仍需人处理（`task.handOff()`）。
+- 作业/测验的 AI 自动答题在 ego 环境不可用：脚本依赖 Tampermonkey 的 `GM_xmlhttpRequest`（自带 `fetch` shim 只能部分替代，跨域 AI 接口仍会被 CORS 拦），OCR 还依赖 `@require` 引入的 html2canvas 与 Tesseract；缺依赖时脚本会记一条错误然后跳过该作业，不影响视频刷课。
