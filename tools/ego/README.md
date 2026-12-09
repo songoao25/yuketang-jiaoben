@@ -52,6 +52,13 @@ ego-browser nodejs < tools/ego/verify-courses.mjs
 
 脚本自己的 `AiWorkspaceRunner` 会在同一个标签里点下一节，一直播到课程结束（按钮变成「刷完啦~」，`window.__yktStatus.state === 'done'`）。
 
+## 中断后恢复
+
+- **浏览器/标签被关**：重新跑一轮 `course-runner.mjs` 即可，它会从课程学习内容页找第一个未完成视频，重新注入并开始；
+- **Agent 会话结束**：后台循环如果是 nohup 起的会继续跑；如果是会话内后台任务，可能随之结束。重新起循环即可，脚本会从当前节点续播（学习内容页记录着进度）；
+- **电脑重启**：重新登录雨课堂后跑一轮；`targets.json` 里的 space id 可能变化，先 `listTaskSpaces()` 确认；
+- **判断是否在跑**：`tail -f /tmp/ykt-run.log`，每 3 分钟一行；没有新行就说明循环停了。
+
 ## 限制
 
 - 倍速只影响播放器；平台是否接受更高倍速取决于它自己的完成判定，建议先用一门课验证再全量提高；
