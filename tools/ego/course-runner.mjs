@@ -3,22 +3,24 @@
 // 用法（ego lite 已安装、浏览器里已登录雨课堂）：
 //   ego-browser nodejs < tools/ego/course-runner.mjs
 //
-// 每轮做四件事：
-//   1. 找到每门课正在运行的学习页标签；没有就从 v2 课程页打开第一个未完成视频；
-//   2. 注入 yuketang.js（自带面板与自动播放），补上焦点/可见性伪装；
-//   3. 视频暂停就恢复、倍速不足就拉回配置值；
-//   4. 输出一行 JSON 状态，交给外层循环（见 tools/ego/README.md）。
-//
-// 只依赖 ego lite 的 TaskSpace/Page API 与本地 yuketang.js，不依赖 Playwright。
+// 每一轮：找标签 → 注入/重启 → 恢复播放 → 卡住检测 → 完成/补漏判定 → 输出状态。
+// 由外层循环（见 tools/ego/README.md）反复调用，直到两门课完成度 100%。
 
-const { readFile } = await import('node:fs/promises');
+const { readFile, writeFile } = await import('node:fs/promises');
 const { homedir } = await import('node:os');
 
-// ego lite 的 Node 进程 cwd 是 /，所以用 home 拼默认仓库位置；放在别处就改这里。
+// ego lite 的 Node 进程 cwd 是 /，用 home 拼默认仓库位置；放在别处就改这里。
 const REPO = homedir() + '/code/yuketang-jiaoben';
+const STATE_PATH = '/tmp/ykt-runner-state.json';
+const STUCK_MS = 15 * 60 * 1000;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
 const TARGETS = JSON.parse(await readFile(REPO + '/tools/ego/targets.json', 'utf8'));
 const scriptSource = await readFile(REPO + '/yuketang.js', 'utf8');
 const SPEED = String(TARGETS.playbackRate || 2);
+
+let prevState = {};
+try { prevState = JSON.parse(await readFile(STATE_PATH, 'utf8')); } catch (_) { /* 首次运行 */ }
 
 const task = await takeOverTaskSpace(TARGETS.space);
 const out = { ts: new Date().toISOString(), lessons: [] };
@@ -47,7 +49,7 @@ const inject = async (page) => {
     }
     (0, eval)(source);
   }, { source: scriptSource, speed: SPEED });
-  await new Promise(r => setTimeout(r, 2500));
+  await sleep(2500);
 };
 
 const stateOf = (page) => page.evaluate(() => {
@@ -64,9 +66,58 @@ const stateOf = (page) => page.evaluate(() => {
   };
 });
 
+const clickStart = async (page) => page.evaluate(() => {
+  const doc = document.getElementById('ykt-helper-iframe')?.contentDocument;
+  const button = doc?.getElementById('btn-start');
+  if (button) button.click();
+  return !!button;
+});
+
+const reloadAndResume = async (page) => {
+  await page.reload({ waitUntil: 'load', timeout: 30000 });
+  await sleep(5000);
+  await inject(page);
+  await clickStart(page);
+};
+
+// 打开课程学习内容页，点第一个未完成的视频，返回新标签的 Page。
+const openFirstUnfinished = async (courseId) => {
+  const p1 = task.page('p1');
+  const url = 'https://www.yuketang.cn/v2/web/studentLog/' + courseId
+    + '?university_id=2656&platform_id=3&classroom_id=' + courseId + '&content_url=&tab=content';
+  await p1.goto(url, { waitUntil: 'load', timeout: 30000 });
+  await sleep(6000);
+  const leaf = await p1.evaluate(() => {
+    const frame = document.querySelector('iframe');
+    const doc = frame?.contentDocument;
+    if (!doc) return { ok: false };
+    const target = [...doc.querySelectorAll('.leaf-detail')]
+      .find(d => /icon--shipin/.test(d.innerHTML) && !/已完成/.test(d.innerText));
+    if (!target) return { ok: false };
+    target.scrollIntoView({ block: 'center' });
+    const rect = target.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    return {
+      ok: true,
+      x: frameRect.left + rect.left + rect.width / 2,
+      y: frameRect.top + rect.top + rect.height / 2,
+    };
+  });
+  if (!leaf.ok) return null;
+  await p1.mouse.click(leaf.x, leaf.y, { label: 'open unfinished lesson' });
+  await sleep(5000);
+  const tabs = await task.tabs();
+  const tab = tabs.find(t => (t.url || '').includes('lms-graph/' + courseId));
+  if (!tab) return null;
+  return tab.label ? task.page(tab.label) : await task.adopt(tab.page);
+};
+
 const tabs = await task.tabs();
+const now = Date.now();
+
 for (const course of TARGETS.courses) {
-  const entry = { course: course.name, id: course.id };
+  const entry = { course: course.name, id: course.id, actions: [] };
+  const rate = Number(SPEED);
   const tab = tabs.find(t => (t.url || '').includes('lms-graph/' + course.id));
   if (!tab) {
     entry.missing = true;
@@ -75,18 +126,34 @@ for (const course of TARGETS.courses) {
   }
   try {
     const page = tab.label ? task.page(tab.label) : await task.adopt(tab.page);
-    entry.actions = [];
     let state = await stateOf(page);
+    entry.completion = state.completion;
+
+    if (state.completion === '100%') {
+      entry.done = true;
+      out.lessons.push(entry);
+      prevState[course.id] = { url: state.url, t: state.video?.t ?? null, ts: now, completion: state.completion };
+      continue;
+    }
+
     if (!state.hasPanel) {
       await inject(page);
       entry.actions.push('reinject');
       state = await stateOf(page);
     }
+
+    const prev = prevState[course.id];
+    if (prev && prev.url === state.url && prev.t === (state.video?.t ?? null) && now - prev.ts > STUCK_MS) {
+      await reloadAndResume(page);
+      entry.actions.push('stuck-reload');
+      state = await stateOf(page);
+    }
+
     if (state.start === '开始刷课') {
-      await page.evaluate(() => document.getElementById('ykt-helper-iframe').contentDocument.getElementById('btn-start').click());
+      await clickStart(page);
       entry.actions.push('start');
     }
-    const rate = Number(SPEED);
+
     if (state.video && state.video.paused && state.video.t < state.video.d - 2) {
       await page.evaluate((r) => {
         const video = document.querySelector('video');
@@ -100,56 +167,39 @@ for (const course of TARGETS.courses) {
       }, rate);
       entry.actions.push('speed-up');
     }
+
+    if (state.start === '刷完啦~' && state.completion !== '100%') {
+      const reopened = await openFirstUnfinished(course.id);
+      if (reopened) {
+        await inject(reopened);
+        await clickStart(reopened);
+        entry.actions.push('refill');
+      } else {
+        entry.actions.push('refill-none');
+      }
+    }
+
     entry.state = await stateOf(page);
+    prevState[course.id] = { url: entry.state.url, t: entry.state.video?.t ?? null, ts: now, completion: entry.state.completion };
   } catch (err) {
     entry.error = String(err).slice(0, 140);
   }
   out.lessons.push(entry);
 }
 
-// 课程标签被关掉时：从 v2 学习内容页重新找到第一个未完成视频并拉起。
+// 标签被关掉时：从 v2 学习内容页重新点开第一个未完成视频。
 for (const entry of out.lessons.filter(x => x.missing)) {
   try {
-    const p1 = task.page('p1');
-    const url = 'https://www.yuketang.cn/v2/web/studentLog/' + entry.id
-      + '?university_id=2656&platform_id=3&classroom_id=' + entry.id + '&content_url=&tab=content';
-    await p1.goto(url, { waitUntil: 'load', timeout: 30000 });
-    await new Promise(r => setTimeout(r, 6000));
-    const leaf = await p1.evaluate(() => {
-      const frame = document.querySelector('iframe');
-      const doc = frame?.contentDocument;
-      if (!doc) return { ok: false };
-      const target = [...doc.querySelectorAll('.leaf-detail')]
-        .find(d => /icon--shipin/.test(d.innerHTML) && !/已完成/.test(d.innerText));
-      if (!target) return { ok: false };
-      target.scrollIntoView({ block: 'center' });
-      const rect = target.getBoundingClientRect();
-      const frameRect = frame.getBoundingClientRect();
-      return {
-        ok: true,
-        x: frameRect.left + rect.left + rect.width / 2,
-        y: frameRect.top + rect.top + rect.height / 2,
-      };
-    });
-    if (!leaf.ok) { entry.recover = 'no-unfinished-video'; continue; }
-    await p1.mouse.click(leaf.x, leaf.y, { label: 'recover lesson' });
-    await new Promise(r => setTimeout(r, 5000));
-    const nextTabs = await task.tabs();
-    const nextTab = nextTabs.find(t => (t.url || '').includes('lms-graph/' + entry.id));
-    if (!nextTab) { entry.recover = 'no-lesson-tab'; continue; }
-    const page = nextTab.label ? task.page(nextTab.label) : await task.adopt(nextTab.page);
-    await new Promise(r => setTimeout(r, 1200));
+    const page = await openFirstUnfinished(entry.id);
+    if (!page) { entry.recover = 'no-unfinished-video'; continue; }
     await inject(page);
-    const clicked = await page.evaluate(() => {
-      const doc = document.getElementById('ykt-helper-iframe')?.contentDocument;
-      const button = doc?.getElementById('btn-start');
-      if (button) button.click();
-      return !!button;
-    });
+    const clicked = await clickStart(page);
     entry.recover = clicked ? 'started' : 'start-failed';
+    prevState[entry.id] = { url: null, t: null, ts: now, completion: null };
   } catch (err) {
     entry.recover = 'error:' + String(err).slice(0, 100);
   }
 }
 
+try { await writeFile(STATE_PATH, JSON.stringify(prevState)); } catch (_) {}
 console.log(JSON.stringify(out));
