@@ -29,10 +29,30 @@
 
   let panel; // UI 面板实例后置初始化
 
+  // 供本机管理台 / 外部驱动读取的运行状态（挂在页面 window 上）
+  function setRunStatus(state, extra = {}) {
+    try {
+      window.__yktStatus = Object.assign(
+        {},
+        window.__yktStatus || {},
+        { version: Config.version, state, ts: Date.now(), url: location.href },
+        extra
+      );
+    } catch (_) { /* 忽略 */ }
+  }
+
   // ---- 脚本配置，用户可修改 ----
   const Config = {
     version: '3.0.9',     // 版本号
-    playbackRate: 2,      // 视频播放倍速
+    // 视频播放倍速：默认 2，可用 localStorage['ykt_playback_rate'] 覆盖（1–8）
+    playbackRate: (() => {
+      try {
+        const saved = Number(localStorage.getItem('ykt_playback_rate'));
+        return saved >= 1 && saved <= 8 ? saved : 2;
+      } catch (_) {
+        return 2;
+      }
+    })(),
     pptInterval: 3000,    // ppt翻页间隔
     videoLoadTimeout: 60, // 秒：等待视频真正加载/开始播放的最长时间（可在面板改）
     switchDelay: 3,       // 秒：切换章节后先等页面加载，再判断播放
@@ -115,16 +135,23 @@
       const el = document.querySelector(containerSelector);
       if (el) el.scrollTop = el.scrollHeight;
     },
+    // 从任意 URL 解析课堂 ID（面板在 iframe 内时用父页面 URL 调用）
+    classroomIdFromUrl(url = '') {
+      try {
+        const target = new URL(url || location.href, location.href);
+        const queryId = target.searchParams.get('classroom_id') || target.searchParams.get('classroomId');
+        if (queryId) return queryId;
+        const path = target.pathname;
+        return path.match(/^\/ai-workspace\/lms-graph\/([^/]+)/)?.[1]
+          || path.match(/^\/v2\/web\/studentLog\/([^/]+)/)?.[1]
+          || path.match(/\/(\d+)\/studycontent$/)?.[1]
+          || '';
+      } catch (_) {
+        return '';
+      }
+    },
     getCurrentClassroomId() {
-      const query = new URLSearchParams(location.search);
-      const queryId = query.get('classroom_id');
-      if (queryId) return queryId;
-
-      const path = location.pathname;
-      return path.match(/^\/ai-workspace\/lms-graph\/([^/]+)/)?.[1]
-        || path.match(/^\/v2\/web\/studentLog\/([^/]+)/)?.[1]
-        || path.match(/\/(\d+)\/studycontent$/)?.[1]
-        || '';
+      return this.classroomIdFromUrl(location.href);
     },
     returnUrl() { // 得到课程开始的url
       if (location.pathname.includes('/v2/web/studentLog/') || location.pathname.includes('pro/lms/')) {
@@ -271,27 +298,55 @@
     setWaitConf(conf) {
       localStorage.setItem(Config.storageKeys.waits, JSON.stringify(conf));
     },
-    getPendingAutoStart() {
+    // 按课堂分桶保存「待自动续跑」信息，多门课并行时互不覆盖。
+    // 兼容旧版单条格式：旧值会被迁移成 { classroomId: entry }。
+    readPendingBucket() {
       const raw = localStorage.getItem(Config.storageKeys.pendingAutoStart);
       const saved = Utils.safeJSONParse(raw, null);
-      if (!saved || !saved.classroomId || !saved.ts) return null;
-      if (Date.now() - saved.ts > 30 * 60 * 1000) {
-        localStorage.removeItem(Config.storageKeys.pendingAutoStart);
-        return null;
-      }
+      if (!saved || typeof saved !== 'object') return {};
+      if (saved.classroomId) return { [saved.classroomId]: saved };
       return saved;
+    },
+    writePendingBucket(bucket) {
+      localStorage.setItem(Config.storageKeys.pendingAutoStart, JSON.stringify(bucket || {}));
+    },
+    getPendingAutoStart(classroomId = '') {
+      const bucket = this.readPendingBucket();
+      const now = Date.now();
+      let result = null;
+      let changed = false;
+      Object.keys(bucket).forEach(key => {
+        const item = bucket[key];
+        if (!item || !item.classroomId || !item.ts || now - item.ts > 30 * 60 * 1000) {
+          delete bucket[key];
+          changed = true;
+          return;
+        }
+        if (classroomId && String(item.classroomId) !== String(classroomId)) return;
+        if (!result || item.ts > result.ts) result = item;
+      });
+      if (changed) this.writePendingBucket(bucket);
+      return result;
     },
     setPendingAutoStart(classroomId = '', returnUrl = '') {
       if (!classroomId) return;
-      const prev = this.getPendingAutoStart() || {};
-      localStorage.setItem(Config.storageKeys.pendingAutoStart, JSON.stringify({
+      const bucket = this.readPendingBucket();
+      const prev = bucket[classroomId] || {};
+      bucket[classroomId] = {
         classroomId,
         returnUrl: returnUrl || prev.returnUrl || '',
         ts: Date.now()
-      }));
+      };
+      this.writePendingBucket(bucket);
     },
-    clearPendingAutoStart() {
-      localStorage.removeItem(Config.storageKeys.pendingAutoStart);
+    clearPendingAutoStart(classroomId = '') {
+      if (!classroomId) {
+        localStorage.removeItem(Config.storageKeys.pendingAutoStart);
+        return;
+      }
+      const bucket = this.readPendingBucket();
+      delete bucket[classroomId];
+      this.writePendingBucket(bucket);
     },
   };
 
@@ -927,15 +982,16 @@
     };
 
     ui.btnClear.onclick = () => {
+      const parentClassroomId = Utils.classroomIdFromUrl(window.parent.location.href);
       Store.removeProgress(window.parent.location.href);
       localStorage.removeItem(Config.storageKeys.proClassCount);
-      Store.clearPendingAutoStart();
+      Store.clearPendingAutoStart(parentClassroomId);
       log('已清除当前课程的刷课进度缓存');
     };
 
     // 停止刷课：清除自动恢复标记后刷新页面，刷新后脚本回到空闲状态（进度缓存保留）
     ui.btnStop.onclick = () => {
-      Store.clearPendingAutoStart();
+      Store.clearPendingAutoStart(Utils.classroomIdFromUrl(window.parent.location.href));
       log('已停止刷课，页面即将刷新');
       window.parent.location.reload();
     };
@@ -1598,7 +1654,7 @@ ${ocrText}
         const list = document.querySelector('.logs-list')?.childNodes;
         if (!list || !list.length) {
           // 可能停留在课件页：跳回目录页继续，避免无限重试
-          const pending = Store.getPendingAutoStart();
+          const pending = Store.getPendingAutoStart(Utils.getCurrentClassroomId());
           const returnUrl = pending?.returnUrl
             || (pending?.classroomId ? `/v2/web/studentLog/${pending.classroomId}` : '');
           if (returnUrl && !location.pathname.includes('/studentLog/')) {
@@ -1614,8 +1670,9 @@ ${ocrText}
         if (this.outside >= list.length) {
           this.panel.log('课程已刷完');
           this.panel.resetStartButton('刷完啦~');
+          setRunStatus('done');
           Store.removeProgress(this.baseUrl);
-          Store.clearPendingAutoStart();
+          Store.clearPendingAutoStart(Utils.getCurrentClassroomId());
           break;
         }
         const course = list[this.outside]?.querySelector('.content-box')?.querySelector('section');
@@ -2261,7 +2318,8 @@ ${ocrText}
         } else {
           localStorage.removeItem(Config.storageKeys.proClassCount);
           this.panel.log('课程播放完毕');
-          Store.clearPendingAutoStart();
+          setRunStatus('done');
+          Store.clearPendingAutoStart(Utils.getCurrentClassroomId());
           this.panel.resetStartButton('开始刷课');
           break;
         }
@@ -2283,10 +2341,10 @@ ${ocrText}
 
     // 获取要跳转回去的目标地址
     getReturnUrl() {
-      const pending = Store.getPendingAutoStart();
       const route = AiWorkspace.getRoute();
-      if (!pending || !route) return '';
-      if (pending.classroomId !== route.classroomId) return '';
+      if (!route) return '';
+      const pending = Store.getPendingAutoStart(route.classroomId);
+      if (!pending || pending.classroomId !== route.classroomId) return '';
       console.log(`returnUrl:${pending.returnUrl}`)
       return pending.returnUrl || '';
     }
@@ -2528,7 +2586,8 @@ ${ocrText}
       if (count >= this.source.length) {
         this.panel.log('课程已刷完');
         this.panel.resetStartButton('刷完啦~');
-        Store.clearPendingAutoStart();
+        setRunStatus('done');
+        Store.clearPendingAutoStart(Utils.getCurrentClassroomId());
         return;
       }
       this.source[count].firstChild.click();
@@ -2568,6 +2627,7 @@ ${ocrText}
   function start() {
     // ---- ai-workspace获取课程根目录信息并保存（处理完一个课程重定向到根目录） ----
     const classroomId = Utils.getCurrentClassroomId();
+    setRunStatus('running', { classroomId });
     const returnUrl = Utils.returnUrl()
     Store.setPendingAutoStart(classroomId, returnUrl);
     const aiRoute = AiWorkspace.getRoute();
@@ -2602,11 +2662,12 @@ ${ocrText}
     try {
       panel = createPanel();
       panel.log(`雨课助手 v${Config.version} 已加载`);
+      setRunStatus('idle', { classroomId: Utils.getCurrentClassroomId() });
       panel.setStartHandler(start);
       // 异步尝试从本机管理台同步 AI / 功能配置，失败不影响正常使用
       const syncDone = AppSync.sync().catch(err => console.debug('[ykt] 本机配置同步失败', err));
-      const pendingAutoStart = Store.getPendingAutoStart();
       const currentClassroomId = Utils.getCurrentClassroomId();
+      const pendingAutoStart = Store.getPendingAutoStart(currentClassroomId);
       if (
         pendingAutoStart
         && Utils.isSupportedLearningPage()
