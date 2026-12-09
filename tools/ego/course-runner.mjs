@@ -25,7 +25,7 @@ try { prevState = JSON.parse(await readFile(STATE_PATH, 'utf8')); } catch (_) { 
 const task = await takeOverTaskSpace(TARGETS.space);
 const out = { ts: new Date().toISOString(), lessons: [] };
 
-const inject = async (page) => {
+const inject = async (page, speed = SPEED) => {
   await page.evaluate(({ source, speed }) => {
     try { localStorage.setItem('ykt_playback_rate', speed); } catch (e) {}
     Object.defineProperties(document, {
@@ -48,7 +48,7 @@ const inject = async (page) => {
       };
     }
     (0, eval)(source);
-  }, { source: scriptSource, speed: SPEED });
+  }, { source: scriptSource, speed: String(speed) });
   await sleep(2500);
 };
 
@@ -117,7 +117,7 @@ const now = Date.now();
 
 for (const course of TARGETS.courses) {
   const entry = { course: course.name, id: course.id, actions: [] };
-  const rate = Number(SPEED);
+  const rate = Number(course.playbackRate || SPEED);
   const tab = tabs.find(t => (t.url || '').includes('lms-graph/' + course.id));
   if (!tab) {
     entry.missing = true;
@@ -137,7 +137,7 @@ for (const course of TARGETS.courses) {
     }
 
     if (!state.hasPanel) {
-      await inject(page);
+      await inject(page, rate);
       entry.actions.push('reinject');
       state = await stateOf(page);
     }
@@ -171,7 +171,7 @@ for (const course of TARGETS.courses) {
     if (state.start === '刷完啦~' && state.completion !== '100%') {
       const reopened = await openFirstUnfinished(course.id);
       if (reopened) {
-        await inject(reopened);
+        await inject(reopened, rate);
         await clickStart(reopened);
         entry.actions.push('refill');
       } else {
@@ -192,7 +192,8 @@ for (const entry of out.lessons.filter(x => x.missing)) {
   try {
     const page = await openFirstUnfinished(entry.id);
     if (!page) { entry.recover = 'no-unfinished-video'; continue; }
-    await inject(page);
+    const recoverRate = Number((TARGETS.courses.find(c => c.id === entry.id) || {}).playbackRate || SPEED);
+    await inject(page, recoverRate);
     const clicked = await clickStart(page);
     entry.recover = clicked ? 'started' : 'start-failed';
     prevState[entry.id] = { url: null, t: null, ts: now, completion: null };
