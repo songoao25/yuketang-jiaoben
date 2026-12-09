@@ -20,6 +20,12 @@ while true; do ego-browser nodejs < tools/ego/course-runner.mjs 2>&1 | tee -a /t
 
 单轮输出是一行 JSON：每门课的当前节点、播放进度、倍速、完成度、本轮动作。
 
+收尾核对（统计每个单元是否已完成、按类型分组）：
+
+```bash
+ego-browser nodejs < tools/ego/verify-courses.mjs
+```
+
 ## targets.json
 
 ```json
