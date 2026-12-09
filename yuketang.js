@@ -2571,6 +2571,7 @@ ${ocrText}
       const tabs = AiWorkspace.getExerciseQuestionTabs(root);
       if (tabs.length) {
         this.panel.log(`检测到题目索引 ${tabs.length} 个，按题号顺序作答`);
+        let consecutiveFails = 0;
         for (let i = 0; i < tabs.length; i++) {
           const currentRoot = AiWorkspace.getExerciseContainer() || root;
           const currentTabs = AiWorkspace.getExerciseQuestionTabs(currentRoot);
@@ -2578,7 +2579,13 @@ ${ocrText}
           if (!currentTab) break;
           currentTab.click();
           await Utils.sleep(1200);
-          await this.solveExerciseQuestion(AiWorkspace.getExerciseContainer() || currentRoot, `第 ${i + 1} 题`);
+          const ok = await this.solveExerciseQuestion(AiWorkspace.getExerciseContainer() || currentRoot, `第 ${i + 1} 题`);
+          // AI 连续失败（Key 无效 / 依赖缺失）时不再逐题空转，直接跳过整个作业
+          consecutiveFails = ok ? 0 : consecutiveFails + 1;
+          if (consecutiveFails >= 2) {
+            this.panel.log('AI 连续作答失败，跳过本作业，不再逐题重试');
+            break;
+          }
         }
         return true;
       }
