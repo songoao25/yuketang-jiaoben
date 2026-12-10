@@ -58,6 +58,11 @@ const inject = async (page, speed = SPEED) => {
   await sleep(2500);
 };
 
+const isComplete = (value) => {
+  const matched = /^(\d+)\/(\d+)$/.exec(value || '');
+  return Boolean(matched) && Number(matched[1]) > 0 && matched[1] === matched[2];
+};
+
 const stateOf = (page) => page.evaluate(() => {
   const doc = document.getElementById('ykt-helper-iframe')?.contentDocument;
   const video = document.querySelector('video');
@@ -68,7 +73,20 @@ const stateOf = (page) => page.evaluate(() => {
     start: doc?.getElementById('btn-start')?.textContent?.trim() || '',
     video: video ? { t: Math.round(video.currentTime), d: Math.round(video.duration), paused: video.paused, rate: video.playbackRate } : null,
     lastLog: doc?.getElementById('info')?.innerText?.split('\n').slice(-1)[0] || '',
-    completion: ((document.body.innerText || '').match(/完成度\s*([\d.]+%)/) || [])[1] || null,
+    // 以左侧目录里「视频」节点的完成数作为真实进度，页面顶部的「完成度」是平台加权值，偏差很大
+    completion: (() => {
+      const boxes = [...document.querySelectorAll('.nav-item-leaf-box')];
+      if (!boxes.length) return null;
+      let done = 0;
+      let video = 0;
+      boxes.forEach((b) => {
+        const text = b.innerText || '';
+        if (!/视频/.test(text)) return;
+        video += 1;
+        if (b.querySelector('.leaf-item-status .icon-yuanquangou-mianzhuang')) done += 1;
+      });
+      return video ? done + '/' + video : null;
+    })(),
   };
 });
 
@@ -153,7 +171,7 @@ for (const course of TARGETS.courses) {
     let state = await stateOf(page);
     entry.completion = state.completion;
 
-    if (state.completion === '100%') {
+    if (isComplete(state.completion)) {
       entry.done = true;
       out.lessons.push(entry);
       prevState[course.id] = { url: state.url, t: state.video?.t ?? null, ts: now, completion: state.completion };
@@ -207,7 +225,7 @@ for (const course of TARGETS.courses) {
       entry.actions.push('speed-up');
     }
 
-    if (state.start === '刷完啦~' && state.completion !== '100%') {
+    if (state.start === '刷完啦~' && !isComplete(state.completion)) {
       const reopened = await openFirstUnfinished(course.id);
       if (reopened) {
         try { await reopened.cdp('Page.setWebLifecycleState', { state: 'active' }); } catch (_) {}
