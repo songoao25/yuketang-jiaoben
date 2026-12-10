@@ -2552,6 +2552,8 @@ ${ocrText}
           return true;
         } catch (err) {
           this.panel.log(`AI 答题失败：${err}`);
+          // Key 无效/鉴权失败时重试没有意义，直接进入下一题，避免作业页长时间空转
+          if (/40[13]|unauthor|invalid.{0,10}key/i.test(String(err))) break;
           if (retryCount < maxRetry - 1) await Utils.sleep(5000);
         }
       }
