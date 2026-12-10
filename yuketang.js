@@ -2408,13 +2408,22 @@ ${ocrText}
         return false;
       }
 
-      // 打开时播放器已经在结尾（平台记住了进度），说明这节实际播过了；
-      // 直接按完成处理，否则会「打开→停在结尾→判定没开始→跳过→又打开」死循环。
+      // 打开时播放器已经在结尾，但平台往往只记了 70%~90%：回退一段真实重播补尾，
+      // 否则会「打开→停在结尾→按完成跳过」，永远补不满。
       const initialTime = Number(media.currentTime || 0);
       const initialDuration = Number(media.duration || 0);
       if (initialDuration > 1 && initialTime >= initialDuration - 1) {
-        this.panel.log(`${title} 已在结尾，按完成处理`);
-        return true;
+        const rewind = Math.min(120, Math.max(30, initialDuration * 0.25));
+        try {
+          media.currentTime = Math.max(0, initialDuration - rewind);
+          media.muted = true;
+          media.playbackRate = Config.playbackRate;
+          media.play().catch(() => {});
+          this.panel.log(`${title} 已在结尾，回退 ${Math.round(rewind)} 秒补尾`);
+        } catch (_) {
+          this.panel.log(`${title} 已在结尾，按完成处理`);
+          return true;
+        }
       }
 
       const playbackState = { completed: false };
