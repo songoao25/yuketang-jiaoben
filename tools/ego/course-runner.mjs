@@ -88,7 +88,10 @@ const reloadAndResume = async (page) => {
 
 // 打开课程学习内容页，点第一个未完成的视频，返回新标签的 Page。
 const openFirstUnfinished = async (courseId) => {
-  const p1 = task.page('p1');
+  // 不复用固定标签 p1（可能被关闭），找现有的学习内容页或新开一个
+  const allTabs = await task.tabs();
+  const contentTab = allTabs.find(t => t.url && t.url.includes('studentLog/'));
+  const p1 = contentTab && contentTab.label ? task.page(contentTab.label) : await task.newPage();
   const url = 'https://www.yuketang.cn/v2/web/studentLog/' + courseId
     + '?university_id=2656&platform_id=3&classroom_id=' + courseId + '&content_url=&tab=content';
   await p1.goto(url, { waitUntil: 'load', timeout: 30000 });
