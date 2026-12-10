@@ -2408,6 +2408,15 @@ ${ocrText}
         return false;
       }
 
+      // 打开时播放器已经在结尾（平台记住了进度），说明这节实际播过了；
+      // 直接按完成处理，否则会「打开→停在结尾→判定没开始→跳过→又打开」死循环。
+      const initialTime = Number(media.currentTime || 0);
+      const initialDuration = Number(media.duration || 0);
+      if (initialDuration > 1 && initialTime >= initialDuration - 1) {
+        this.panel.log(`${title} 已在结尾，按完成处理`);
+        return true;
+      }
+
       const playbackState = { completed: false };
       const shouldResume = () => !playbackState.completed;
       let stopObserve = () => { };
