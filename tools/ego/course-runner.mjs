@@ -175,6 +175,21 @@ for (const course of TARGETS.courses) {
       entry.actions.push('start');
     }
 
+    // 兜底：视频停在结尾且暂停很久，脚本自己没切走时，直接点目录里的下一个节点
+    if (state.video && state.video.paused && state.video.d > 1 && state.video.t >= state.video.d - 1) {
+      const advanced = await page.evaluate(() => {
+        const boxes = [...document.querySelectorAll('.nav-item-leaf-box')];
+        const idx = boxes.findIndex(b => b.querySelector('.leaf-item.is-active'));
+        if (idx < 0) return null;
+        const next = boxes[idx + 1];
+        if (!next) return null;
+        next.scrollIntoView({ block: 'center' });
+        (next.firstChild || next).click();
+        return (next.innerText || '').replace(/\s+/g, ' ').slice(0, 30);
+      }).catch(() => null);
+      if (advanced) entry.actions.push('advance-at-end');
+    }
+
     if (state.video && state.video.paused && state.video.t < state.video.d - 2) {
       await page.evaluate((r) => {
         const video = document.querySelector('video');
