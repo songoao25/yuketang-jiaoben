@@ -86,7 +86,16 @@ const openFirstUnfinished = async (courseId) => {
   const url = 'https://www.yuketang.cn/v2/web/studentLog/' + courseId
     + '?university_id=2656&platform_id=3&classroom_id=' + courseId + '&content_url=&tab=content';
   await p1.goto(url, { waitUntil: 'load', timeout: 30000 });
-  await sleep(6000);
+  await sleep(4000);
+  // 学习内容 iframe 是异步加载的，等节点列表真正出现再找，避免误判「没有未完成视频」
+  try {
+    await p1.waitForFunction(() => {
+      const frame = document.querySelector('iframe');
+      const doc = frame && frame.contentDocument;
+      return !!(doc && doc.querySelectorAll('.leaf-detail').length > 0);
+    }, undefined, { timeout: 25000 });
+  } catch (_) { /* 超时则按空处理 */ }
+  await sleep(1000);
   const leaf = await p1.evaluate(() => {
     const frame = document.querySelector('iframe');
     const doc = frame?.contentDocument;
