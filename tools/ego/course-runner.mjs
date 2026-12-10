@@ -143,6 +143,10 @@ for (const course of TARGETS.courses) {
     const page = tab.label ? task.page(tab.label) : await task.adopt(tab.page);
     // 关键：让 CDP 把页面保持 active，否则后台标签的计时节流会让平台只记 70~85% 的进度
     try { await page.cdp('Page.setWebLifecycleState', { state: 'active' }); } catch (_) {}
+    // 1x 的课程对后台节流最敏感，每轮把它切到前台；2x 的后台也能正常记
+    if (course.playbackRate === 1) {
+      try { await page.cdp('Page.bringToFront'); } catch (_) {}
+    }
     let state = await stateOf(page);
     entry.completion = state.completion;
 
