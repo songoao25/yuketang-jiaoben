@@ -22,7 +22,13 @@ const SPEED = String(TARGETS.playbackRate || 2);
 let prevState = {};
 try { prevState = JSON.parse(await readFile(STATE_PATH, 'utf8')); } catch (_) { /* 首次运行 */ }
 
-const task = await takeOverTaskSpace(TARGETS.space);
+let task;
+try {
+  task = await takeOverTaskSpace(TARGETS.space);
+} catch (err) {
+  // 任务被判定结束后需要显式 claim 才能继续（用户已要求持续刷完）
+  task = await claimTaskSpace(TARGETS.space);
+}
 const out = { ts: new Date().toISOString(), lessons: [] };
 
 const inject = async (page, speed = SPEED) => {
