@@ -2608,14 +2608,22 @@ ${ocrText}
 
     // 直接在ai-workspace页面处理课程的逻辑
     async handleNext(count) {
-      if (count >= this.source.length) {
+      // 跳过已完成节点，避免把已经刷完的视频再打开一遍（用户看到的就是「重复播放」）
+      let idx = count;
+      while (idx < this.source.length) {
+        const item = this.source[idx];
+        const done = item && item.querySelector && item.querySelector('.leaf-item-status .icon-yuanquangou-mianzhuang');
+        if (!done) break;
+        idx++;
+      }
+      if (idx >= this.source.length) {
         this.panel.log('课程已刷完');
         this.panel.resetStartButton('刷完啦~');
         setRunStatus('done');
         Store.clearPendingAutoStart(Utils.getCurrentClassroomId());
         return;
       }
-      this.source[count].firstChild.click();
+      this.source[idx].firstChild.click();
       await Utils.sleep(2000);
       await this.run(false)
     }
