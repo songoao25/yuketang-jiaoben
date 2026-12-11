@@ -2465,6 +2465,7 @@ ${ocrText}
         // 尾部停滞检测：流媒体最后几秒偶尔不再前进，卡住不结束会拖死整门课
         let lastTickTime = -1;
         let lastTickChangeAt = Date.now();
+        let doneAt = 0;
         const done = await Promise.race([
           endedPromise,
           Utils.poll(() => {
@@ -2487,8 +2488,25 @@ ${ocrText}
               return true;
             }
             if (AiWorkspace.isPlayerDone(media, { startTime, minPlayedDelta: 3 })) {
-              playbackState.completed = true;
-              return true;
+              // 播放器到结尾 ≠ 平台记满：平台按心跳分段记进度，最后几段还没提交就切走会永久停在 80% 左右。
+              // 这里先回退一小段保持播放，等够记录时间再走。
+              if (!doneAt) {
+                doneAt = Date.now();
+                const tail = Math.min(30, Math.max(5, (Number(media.duration) || 0) * 0.05));
+                this.panel.log('已到结尾，回退 ' + Math.round(tail) + ' 秒保持播放，等待平台记录进度');
+                try {
+                  media.currentTime = Math.max(0, (Number(media.duration) || 0) - tail);
+                  media.muted = true;
+                  media.play().catch(() => {});
+                } catch (e) {}
+                return false;
+              }
+              if (Date.now() - doneAt >= 90000) {
+                playbackState.completed = true;
+                return true;
+              }
+              if (media.paused && !media.ended) media.play().catch(() => {});
+              return false;
             }
             return false;
           }, { interval: 1000, timeout: await Utils.getDDL() })

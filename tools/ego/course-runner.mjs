@@ -30,6 +30,7 @@ try {
   task = await claimTaskSpace(TARGETS.space);
 }
 const out = { ts: new Date().toISOString(), lessons: [] };
+const advanceWait = { };
 
 const inject = async (page, speed = SPEED) => {
   await page.evaluate(({ source, speed }) => {
@@ -196,19 +197,38 @@ for (const course of TARGETS.courses) {
       entry.actions.push('start');
     }
 
-    // 兜底：视频停在结尾且暂停很久，脚本自己没切走时，直接点目录里的下一个节点
+    // 兜底：视频停在结尾时，不要立刻切下一节——平台按心跳分段记进度，
+    // 立即切换会让最后几段记录丢失、节点永久停在 80% 左右。
     if (state.video && state.video.paused && state.video.d > 1 && state.video.t >= state.video.d - 1) {
-      const advanced = await page.evaluate(() => {
-        const boxes = [...document.querySelectorAll('.nav-item-leaf-box')];
-        const idx = boxes.findIndex(b => b.querySelector('.leaf-item.is-active'));
-        if (idx < 0) return null;
-        const next = boxes[idx + 1];
-        if (!next) return null;
-        next.scrollIntoView({ block: 'center' });
-        (next.firstChild || next).click();
-        return (next.innerText || '').replace(/\s+/g, ' ').slice(0, 30);
-      }).catch(() => null);
-      if (advanced) entry.actions.push('advance-at-end');
+      const advanceKey = course.id + ':' + state.url;
+      const nowTs = Date.now();
+      if (!advanceWait[advanceKey]) {
+        advanceWait[advanceKey] = nowTs;
+        // 回退 30 秒保持播放，等平台把最后几段记录补上
+        await page.evaluate(() => {
+          const v = document.querySelector('video');
+          if (!v || !v.duration) return;
+          v.currentTime = Math.max(0, v.duration - 30);
+          v.muted = true;
+          v.play().catch(() => {});
+        }).catch(() => null);
+        entry.actions.push('wait-record');
+      } else if (nowTs - advanceWait[advanceKey] >= 90000) {
+        const advanced = await page.evaluate(() => {
+          const boxes = [...document.querySelectorAll('.nav-item-leaf-box')];
+          const idx = boxes.findIndex(b => b.querySelector('.leaf-item.is-active'));
+          if (idx < 0) return null;
+          const next = boxes[idx + 1];
+          if (!next) return null;
+          next.scrollIntoView({ block: 'center' });
+          (next.firstChild || next).click();
+          return (next.innerText || '').replace(/\s+/g, ' ').slice(0, 30);
+        }).catch(() => null);
+        delete advanceWait[advanceKey];
+        if (advanced) entry.actions.push('advance-after-record');
+      } else {
+        entry.actions.push('waiting-record');
+      }
     }
 
     if (state.video && state.video.paused && state.video.t < state.video.d - 2) {
